@@ -1,0 +1,7 @@
+numpy
+moviepy
+ultralytics
+matplotlib
+streamlit==1.52.1
+mediapipe==0.10.14
+opencv-python-headless
