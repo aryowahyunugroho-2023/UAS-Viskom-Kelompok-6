@@ -6,8 +6,10 @@
 * **Wahyu Damar Iswara** — 163231034
 
 ## 📖 Deskripsi Proyek
-Proyek ini bertujuan untuk mendeteksi kecurangan pada wawancara daring derbasis gaze Tracking, head pose estimation, dan object detection
-.
+Proyek ini bertujuan untuk mendeteksi kecurangan pada wawancara daring derbasis gaze Tracking, head pose estimation, dan object detection.
+
+## 📖 Link Dashboard
+https://damar-iswara-uascomvis.hf.space/
 
 ## 📁 Struktur Proyek
 * **app.py**: File utama untuk menjalankan dashboard Streamlit.
