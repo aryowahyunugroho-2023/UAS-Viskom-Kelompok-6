@@ -7,9 +7,11 @@ from ultralytics import YOLO
 import mediapipe as mp
 import numpy as np
 from collections import deque
+from matplotlib.gridspec import GridSpec
+
 
 # --- KONFIGURASI CONSTANTS ---
-CONF_THRESHOLD = 0.3
+CONF_THRESHOLD = 0.85
 SAVE_DIR = "suspicious_evidence"
 os.makedirs(SAVE_DIR, exist_ok=True)
 
@@ -34,7 +36,7 @@ LEFT_EYE_LOOP = [263, 466, 388, 386, 384, 398, 362, 382, 380, 374, 390, 249]
 LEFT_IRIS = [474, 475, 476, 477]
 RIGHT_IRIS = [469, 470, 471, 472]
 
-# === HEATMAP CLASS (Disamakan dengan Kode Referensi) ===
+# === HEATMAP CLASS ===
 class HeatmapAccumulator:
     def __init__(self, width=320, height=240):
         self.w = width
@@ -59,13 +61,13 @@ class HeatmapAccumulator:
         except:
             pass
 
-        # === LOGIKA ZONA DARI KODE REFERENSI (TOLERANSI) ===
+        # === LOGIKA ZONA RATIO DARI KODE (TOLERANSI) ===
         x_threshold = 0.5
         y_threshold = 0.5
-        x_tol_left = 0.08
-        x_tol_right = 0.08
+        x_tol_left = 0.07
+        x_tol_right = 0.07
         y_tol_up = 0.06
-        y_tol_down = 0.06
+        y_tol_down = 0.07
 
         col = "Left" if nx <= x_threshold - x_tol_left else ("Right" if nx > x_threshold + x_tol_right else "Center")
         row = "Top" if ny < y_threshold - y_tol_up else ("Bottom" if ny >= y_threshold + y_tol_down else "Mid")
@@ -132,9 +134,9 @@ class HeatmapAccumulator:
             return "N/A"
         return max(self.zone_counts, key=self.zone_counts.get)
 
-# === HELPER FUNCTIONS (Campuran Fitur Lama & Baru) ===
+# === HELPER FUNCTIONS ===
 
-# 1. Helper Baru dari Referensi (Untuk Heatmap)
+# Helper Baru (Untuk Heatmap)
 def get_xy(face_landmarks, id, w, h):
     lm = face_landmarks.landmark[id]
     return int(lm.x * w), int(lm.y * h)
@@ -153,7 +155,7 @@ def calculate_normalized_ratio(boundary_center, boundary_radius, target_point):
 
     return max(0.0, min(1.0, norm_x)), max(0.0, min(1.0, norm_y))
 
-# 2. Helper Lama (Untuk Alert Text & Logic Streamlit)
+# Helper Lama (Untuk Alert Text & Logic Streamlit)
 def calculate_eye_aspect_ratio(eye_landmarks, frame_width, frame_height):
     try:
         top1, bottom1 = eye_landmarks[0], eye_landmarks[1]
@@ -250,7 +252,9 @@ class InterviewAnalyzer:
         self.history_gaze = []
         self.history_head_pose = []
         self.suspicious_frames_data = [] 
-        
+        self.phone_evidence = [] 
+
+        self.phone_cooldown = 0
         self.max_faces_detected = 0
         self.max_eyes_detected = 0
         self.total_phone_frames = 0
@@ -263,7 +267,7 @@ class InterviewAnalyzer:
         self.blink_consecutive_counter = 0
         self.gaze_calibration_frames = []
         self.gaze_calibrated = False
-        # Inisialisasi Heatmap dengan ukuran fix
+
         self.gaze_heatmap = HeatmapAccumulator(400, 400)
         self.head_heatmap = HeatmapAccumulator(400, 400)
 
@@ -290,17 +294,26 @@ class InterviewAnalyzer:
             self.frame_count += 1
             h, w = frame.shape[:2]
 
-            # 1. YOLO (Phone Only)
-            results = self.model.predict(frame, conf=CONF_THRESHOLD, classes=[67], verbose=False)
+            # YOLO (Phone Only)
+            results = self.model.predict(frame, conf=CONF_THRESHOLD, classes=[0], verbose=False)
             r = results[0]
             detected_classes = r.boxes.cls.tolist()
             count_phone = detected_classes.count(0)
             self.history_phone.append(count_phone)
             if count_phone > 0: self.total_phone_frames += 1
 
-            # 2. FACE MESH
+            # FACE MESH
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             face_results = self.face_mesh.process(rgb_frame)
+            
+            if count_phone > 0 and self.phone_cooldown == 0:
+                # Simpan frame, Label, dan Nomor Frame
+                if len(self.phone_evidence) < 4:
+                    self.phone_evidence.append((frame.copy(), "Phone Detected", self.frame_count))
+                    self.phone_cooldown = 50 # Cooldown 50 frame (~1.5 detik) biar ga duplikat
+            
+            if self.phone_cooldown > 0:
+                self.phone_cooldown -= 1
             
             num_faces = 0
             total_eyes = 0
@@ -332,7 +345,7 @@ class InterviewAnalyzer:
                 # --- UTAMA: PROSES WAJAH INDEX 0 UNTUK GAZE & HEAD ---
                 face_landmarks = face_results.multi_face_landmarks[0] # Object Landmark
                 
-                # A. HEAD TRACKING
+                # HEAD TRACKING
                 # Hitung oval wajah
                 face_oval_points = np.array([get_xy(face_landmarks, i, w, h) for i in FACE_OVAL])
                 (head_cx, head_cy), head_radius = cv2.minEnclosingCircle(face_oval_points)
@@ -345,7 +358,7 @@ class InterviewAnalyzer:
                 # Update Heatmap dengan ratio baru
                 self.head_heatmap.update(head_ratio[0], head_ratio[1])
 
-                # B. GAZE TRACKING
+                # GAZE TRACKING
                 # Left Eye
                 l_eye_pts = np.array([get_xy(face_landmarks, i, w, h) for i in LEFT_EYE_LOOP])
                 (le_cx, le_cy), le_rad = cv2.minEnclosingCircle(l_eye_pts)
@@ -368,7 +381,7 @@ class InterviewAnalyzer:
                 # Update Heatmap
                 self.gaze_heatmap.update(avg_h, avg_v)
 
-                # C. BLINK DETECTION
+                # BLINK DETECTION
                 # Hitung manual EAR karena calculate_eye_aspect_ratio butuh format list
                 try:
                     left_eye_lms = [face_landmarks.landmark[i] for i in [159, 145, 158, 153, 33, 133]]
@@ -383,7 +396,7 @@ class InterviewAnalyzer:
                 if is_blinking: self.blink_consecutive_counter += 1
                 else: self.blink_consecutive_counter = 0
 
-                # D. LOGIKA ALERT
+                # LOGIKA ALERT
                 if num_faces == 1 and self.blink_consecutive_counter <= BLINK_CONSECUTIVE_FRAMES:
                     # Calibration Logic
                     if not self.gaze_calibrated and self.frame_count <= CALIBRATION_FRAME_COUNT:
@@ -418,8 +431,7 @@ class InterviewAnalyzer:
                     self.history_gaze.append(0.5)
                     gaze_status = "BLINK/MULTI"
 
-                # E. LOGIKA ALERT HEAD (Pake Sudut Lama untuk text Alert)
-                # Kita hitung ulang sudut yaw/pitch hanya untuk alert text "Head Turned"
+                # LOGIKA ALERT HEAD (Pake Sudut Lama untuk text Alert)
                 pitch, yaw, roll = calculate_head_pose_angles(face_landmarks, w, h)
                 
                 # Cek Threshold Sudut
@@ -489,7 +501,6 @@ class InterviewAnalyzer:
             "gaze_away_pct": round(gaze_away_pct, 1),
             "head_turned_pct": round(head_turned_pct, 1),
             "suspicious_count": len(self.suspicious_frames_data),
-            # Panggil dengan mode berbeda
             "gaze_classification": self.gaze_heatmap.classify_report(mode="gaze"),
             "head_classification": self.head_heatmap.classify_report(mode="head"),
             "gaze_dominant_zone": self.gaze_heatmap.get_dominant_zone(),
@@ -500,14 +511,9 @@ class InterviewAnalyzer:
         return stats
 
     def generate_gaze_pose_figure(self):
-        import matplotlib.pyplot as plt
-        from matplotlib.gridspec import GridSpec
-        import numpy as np
-        import cv2
-
         fig = plt.figure(figsize=(20, 12))
         
-        # FIX: Cek panjang list, bukan is not None
+        # Cek panjang list
         if len(self.suspicious_frames_data) > 0:
             gs = GridSpec(nrows=3, ncols=4, figure=fig, hspace=0.4, wspace=0.3)
         else:
@@ -532,13 +538,13 @@ class InterviewAnalyzer:
 
         # HEATMAPS (Judul Dinamis)
         ax3 = fig.add_subplot(gs[1, 0:2])
-        ax3.imshow(cv2.cvtColor(self.gaze_heatmap.get_visual(), cv2.COLOR_BGR2RGB))
-        ax3.set_title(f"Gaze Heatmap\n({self.gaze_heatmap.classify_report(mode='gaze')})", fontsize=11, color='darkblue') 
+        ax3.imshow(cv2.cvtColor(self.head_heatmap.get_visual(), cv2.COLOR_BGR2RGB))
+        ax3.set_title(f"Head Pose Heatmap\n({self.head_heatmap.classify_report(mode='head')})", fontsize=11, color='darkblue') 
         ax3.axis('off')
 
         ax4 = fig.add_subplot(gs[1, 2:])
-        ax4.imshow(cv2.cvtColor(self.head_heatmap.get_visual(), cv2.COLOR_BGR2RGB))
-        ax4.set_title(f"Head Pose Heatmap\n({self.head_heatmap.classify_report(mode='head')})", fontsize=11, color='darkgreen') 
+        ax4.imshow(cv2.cvtColor(self.gaze_heatmap.get_visual(), cv2.COLOR_BGR2RGB))
+        ax4.set_title(f"Gaze Heatmap\n({self.gaze_heatmap.classify_report(mode='gaze')})", fontsize=11, color='darkgreen') 
         ax4.axis('off')
 
         # EVIDENCE
@@ -559,12 +565,23 @@ class InterviewAnalyzer:
     def generate_object_figure(self):
         import matplotlib.pyplot as plt
         from matplotlib.gridspec import GridSpec
+        import cv2
+
+        fig = plt.figure(figsize=(20, 10))
         
-        fig = plt.figure(figsize=(20, 8))
-        gs = GridSpec(nrows=1, ncols=1, figure=fig)
+        # Cek apakah ada bukti HP yang tertangkap
+        has_phone_evidence = len(self.phone_evidence) > 0
         
-        ax1 = fig.add_subplot(gs[0, 0])
+        if has_phone_evidence:
+            # Jika ada bukti HP: Buat 2 Baris (Baris 1: Grafik, Baris 2: Foto HP)
+            gs = GridSpec(nrows=2, ncols=4, figure=fig, height_ratios=[2.5, 1], hspace=0.4)
+            ax1 = fig.add_subplot(gs[0, :])
+        else:
+            # Jika tidak ada bukti HP: Cukup 1 Baris Full untuk Grafik
+            gs = GridSpec(nrows=1, ncols=1, figure=fig)
+            ax1 = fig.add_subplot(gs[0, 0])
         
+        # --- PLOT GRAFIK ---
         ax1.plot(self.history_face_count, label='Face Count', color='#e74c3c', linewidth=2)
         ax1.plot(self.history_eye_count, label='Eye Count', color='#3498db', linewidth=2, linestyle='--')
         ax1.plot(self.history_phone, label='Phone Detected', color='#d62728', linewidth=2, linestyle=':')
@@ -578,6 +595,29 @@ class InterviewAnalyzer:
         
         max_y = max(max(self.history_face_count, default=1), max(self.history_eye_count, default=2))
         ax1.set_ylim(-0.1, max_y + 1.5)
+
+        # --- PLOT BUKTI HP DI BARIS KE-2 ---
+        if has_phone_evidence:
+            for i in range(4):
+                ax_ev = fig.add_subplot(gs[1, i])
+                
+                if i < len(self.phone_evidence):
+                    # Ambil data bukti
+                    data = self.phone_evidence[i]
+                    img, label, f_idx = data[0], data[1], data[2]
+                    
+                    # Convert BGR to RGB & Resize dikit biar ringan
+                    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                    
+                    ax_ev.imshow(img_rgb)
+                    ax_ev.set_title(f"Frame {f_idx}\n{label}", fontsize=9, color='red', fontweight='bold')
+                    
+                    # Beri border merah biar kelihatan alert
+                    for spine in ax_ev.spines.values():
+                        spine.set_edgecolor('red')
+                        spine.set_linewidth(2)
+
+                ax_ev.axis('off')
 
         plt.tight_layout()
         return fig

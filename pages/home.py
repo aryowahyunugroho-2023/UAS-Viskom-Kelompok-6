@@ -157,18 +157,39 @@ if analyse_now and uploaded_file is not None:
     head_center_pct = stats['head_zone_data'].get("Center", 0)
 
     if gaze_center_pct < 50:
-        insights.append(f"⚠️ Low eye contact consistency ({gaze_center_pct:.1f}% center focus).")
+        insights.append(f"⚠️ Poor eye contact consistency.")
         risk_factors.append("Poor Gaze")
+        risk_factors.append("Poor Gaze")
+    elif gaze_center_pct < 70:
+        insights.append(f"⚠️ Inconsistent eye contact.")
+        risk_factors.append("Poor Gaze")
+    elif gaze_center_pct < 85:
+        insights.append(f"✅ Good eye contact maintained ({gaze_center_pct:.1f}% center focus).")
     else:
-        insights.append("✅ Good eye contact maintained.")
+        insights.append(f"✅ Excellent eye contact maintained ({gaze_center_pct:.1f}% center focus).")
         
-    if head_center_pct < 60:
+    if head_center_pct < 50:
+        insights.append("⚠️ Distracted head pose detected.")
+        risk_factors.append("Distracted Head Pose")
+        risk_factors.append("Distracted Head Pose")
+    elif head_center_pct < 70:
         insights.append("⚠️ Frequent head turning detected.")
         risk_factors.append("Distracted Head Pose")
+    elif head_center_pct < 85:
+        insights.append(f"✅ Stable head pose maintained ({head_center_pct:.1f}% center focus).")
     else:
-        insights.append("✅ Good head pose maintained.")
-        
-    risk_level = "High" if len(risk_factors) >= 2 else ("Medium" if len(risk_factors) == 1 else "Low")
+        insights.append(f"✅ Excellent head pose maintained ({head_center_pct:.1f}% center focus).")
+    
+    if len(risk_factors) < 2:
+        risk_level = "Low"
+    elif len(risk_factors) < 3:
+        risk_level = "Medium"
+    elif len(risk_factors) < 4:
+        risk_level = "Medium-High"
+    else:
+        risk_level = "High"
+
+    # risk_level = "High" if len(risk_factors) >= 2 else ("Medium" if len(risk_factors) == 1 else "Low")
 
     # --- Simpan ke Session State ---
     st.session_state['behavioral_summary'] = {
@@ -258,7 +279,15 @@ with resultTab1:
             risk = vid_sum.get('risk_level', 'Unknown')
             insights_list = vid_sum.get('behavioral_insights', [])
             
-            risk_color = "#28a745" if risk == "Low" else ("#fd7e14" if risk == "Medium" else "#dc3545")
+            risk_colors = {
+                "Low": "#28a745",         # Hijau
+                "Medium": "#ffc107",      # Kuning (Warning)
+                "Medium-High": "#fd7e14", # Oren
+                "High": "#dc3545"         # Merah
+            }
+            risk_color = risk_colors.get(risk, "#dc3545")
+
+            # risk_color = "#28a745" if risk == "Low" else ("#fd7e14" if risk == "Medium" else "#dc3545")
             list_html = "".join([f"<li style='margin-bottom:5px;'>{item}</li>" for item in insights_list])
             
             st.markdown(f"""
@@ -283,33 +312,43 @@ with resultTab1:
         
         # Helper function untuk menampilkan progress bar zona
         def render_zone_bars(report_data, title, color_theme):
-            # Kelompokkan data sederhana
+            # Kelompokkan data
             center = report_data.get('Center', 0)
             
-            # Gabungkan Left (Top-Left, Mid-Left, Bottom-Left, Left)
+            # Horizontal (Total semua sisi kiri/kanan)
             left = sum([v for k, v in report_data.items() if 'Left' in k])
             right = sum([v for k, v in report_data.items() if 'Right' in k])
             
-            # Gabungkan Up/Down (Top-*, Bottom-*)
-            up = sum([v for k, v in report_data.items() if 'Top' in k])
-            down = sum([v for k, v in report_data.items() if 'Bottom' in k])
+            # Vertical
+            up_center = report_data.get('Top-Center', 0)
+            down_center = report_data.get('Bottom-Center', 0)
 
             st.markdown(f"**{title}**")
             
-            # Center Bar
+            # Center Focus Bar (Utama)
             st.write(f"Center Focus ({center}%)")
             st.progress(int(center)/100, text=None)
             
-            # Horizontal Deviation
-            col_l, col_r = st.columns(2)
-            with col_l:
+            # Directional Metrics (Style seragam 4 kolom)
+            # Layout: Kiri | Atas(C) | Bawah(C) | Kanan
+            c_left, c_up, c_down, c_right = st.columns(4)
+            
+            with c_left:
                 st.metric("Left Bias", f"{left:.1f}%", delta_color="off")
-            with col_r:
+            
+            with c_up:
+                st.metric("Top-C Bias", f"{up_center:.1f}%", delta_color="off")
+                
+            with c_down:
+                st.metric("Btm-C Bias", f"{down_center:.1f}%", delta_color="off")
+                
+            with c_right:
                 st.metric("Right Bias", f"{right:.1f}%", delta_color="off")
                 
-            # Vertical Deviation
-            if down > 15:
-                st.warning(f"⚠️ High Downward Gaze: {down:.1f}% (Potential Reading)")
+            # Warning Khusus untuk Downward Gaze (Reading indicator)
+            # down_center sebagai indikator paling kuat untuk membaca notes
+            if down_center > 25:
+                st.warning(f"⚠️ High Downward Center Gaze: {down_center:.1f}% (Potential Reading)")
         
         with col_zone_gaze:
             st.success("👁️ Eye Gaze Direction")
@@ -341,7 +380,7 @@ with resultTab2:
     stats = st.session_state.get('analysis_stats', None) # Ambil data angka
     
     if fig_obj and stats:
-        # A. Tampilkan Key Metrics (Angka Penting)
+        # Tampilkan Key Metrics
         col_m1, col_m2, col_m3, col_m4 = st.columns(4)
         
         with col_m1:
@@ -352,12 +391,12 @@ with resultTab2:
             phone_status = "YES" if stats['phone_detected'] else "NO"
             st.metric("Phone Detected", phone_status, 
                       delta="-Alert" if stats['phone_detected'] else "Safe", 
-                      delta_color="inverse")
+                      delta_color="normal" if stats['phone_detected'] else "normal")
             
         with col_m3:
             st.metric("Suspicious Frames", stats['suspicious_count'],
-                      delta="High" if stats['suspicious_count'] > 10 else "Low",
-                      delta_color="inverse")
+                      delta="-High" if stats['suspicious_count'] > 1 else "Low",
+                      delta_color="normal" if stats['suspicious_count'] > 1 else "normal")
 
         with col_m4:
             # Hitung total durasi frames / fps (asumsi 30fps untuk estimasi kasar)
@@ -366,7 +405,7 @@ with resultTab2:
 
         st.divider()
 
-        # B. Tampilkan Integrity Audit (Insight Teks)
+        # Tampilkan Integrity Audit
         col_text, col_graph = st.columns([0.35, 0.65])
         
         with col_text:
@@ -404,7 +443,7 @@ with resultTab2:
                 </div>
                 """, unsafe_allow_html=True)
 
-        # C. Tampilkan Grafik Timeline
+        # Tampilkan Grafik Timeline
         with col_graph:
             st.pyplot(fig_obj)
             
